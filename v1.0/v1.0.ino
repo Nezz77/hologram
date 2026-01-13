@@ -5,10 +5,9 @@
 #include <math.h>
 #include "time.h"  // Required for NTP client and time functions
 
-// --- FORWARD DECLARATIONS TO FIX LINKER ERROR (MANDATORY FIX) ---
+// --- FORWARD DECLARATIONS ---
 void setup();
 void loop();
-// ----------------------------------------------------------------
 
 // ======== Pin Configuration ========
 #define ESC_PIN 18
@@ -27,8 +26,6 @@ const char* ntpServer = "pool.ntp.org";
 // Default time zone: UTC+5:30 (Colombo/India Standard Time)
 const long gmtOffset_sec = 5 * 3600 + 30 * 60;
 const int daylightOffset_sec = 0;
-// ======================================
-
 
 // ======== Objects ========
 Servo esc;
@@ -36,8 +33,9 @@ NeoPixelBus<NeoGrbFeature, NeoEsp32Rmt0Ws2812xMethod> strip(NUM_LEDS, LED_PIN);
 WebServer server(80);
 
 // ======== WiFi Credentials ========
-const char* ssid = "Galaxy Note10 ";
-const char* password = "flba9547";
+const char* ssid = "Galaxy Note10 Lite";
+// FIX: Closing quote added below
+const char* password = "flba9546"; 
 
 // ======== Variables ========
 volatile bool newPulse = false;
@@ -48,68 +46,57 @@ int minThrottle = 1000;
 int maxThrottle = 1800;
 String displayText = "HELLO";
 RgbColor currentColor(0, 0, 255);
+
+int brightness = 5; 
+
 int delayTime = 400;  // fallback delay
 float currentRPM = 0;
 
-// === Timing Smoothing for Stable POV (FIXED-POINT EMA) ===
+// Timing Smoothing for Stable POV (FIXED-POINT EMA) ===
 volatile unsigned long smoothRotationTime = 0;
 const uint8_t EMA_SHIFT = 3;      // 2^3 = 8 (Divide by 8)
 const uint8_t EMA_INFLUENCE = 1;  // New value takes 1/8 of the average
 const uint8_t EMA_OLD = 7;        // Old average takes 7/8 of the average
-// ============================================================
 
-// 🔧 Text width scaling factor (adjust between 0.5–1.0)
+// Text width scaling factor (adjust between 0.5–1.0)
 float textStretch = 0.7;
 
-// 🧭 Adjustable angular position offset
+// Adjustable angular position offset
 int angleOffset = 0;  // microseconds to delay drawing start
 
-// 📐 Maximum percentage of the circle the text/emoji can occupy
+// Maximum percentage of the circle the text/emoji can occupy
 const float MAX_DRAWING_SECTOR_PERCENT = 30.0;
 
 // === State Tracking and Mode Control ===
 bool obstacleWasPresent = false;
 
-// New: Display mode - ADDED MODE_CLOCK
+// Display mode
 enum PovMode { MODE_TEXT,
                MODE_EMOJI,
                MODE_WAVE,
                MODE_CLOCK };
 PovMode currentMode = MODE_CLOCK;  // Default to CLOCK mode
 
-// New: Variables for the low-RPM Wave animation
-int waveOffset = 0;               // Tracks the angular shift of the wave (0-255)
-const int WAVE_SPEED = 2;         // How many pixels to shift per rotation (adjust for faster/slower movement)
-const int WAVE_BRIGHTNESS = 200;  // Max brightness for the wave effect
-
+// Variables for the low-RPM Wave animation
+int waveOffset = 0;               // Tracks the angular shift of the wave
+const int WAVE_SPEED = 2;         // How many pixels to shift per rotation
+const int WAVE_BRIGHTNESS = 200;  // Max brightness base for the wave effect
 
 // New: Emoji Configuration (5x10 Heart)
 #define EMOJI_HEIGHT 10
 #define EMOJI_WIDTH 5
-// Calculates the starting index to center the 10-pixel graphic on 31 LEDs
 const int EMOJI_START_LED = (NUM_LEDS - EMOJI_HEIGHT) / 2;
 
 // 10-bit Heart Graphic (5 columns)
-// Each column is represented by two bytes (16 bits total). We only use the first 10 bits.
-// Index 0: LOWER_BYTE (Bits 0-7, inner LEDs)
-// Index 1: UPPER_BYTE (Bits 8-9, outer LEDs)
-// Rows 0-9, 0 is the innermost LED (index EMOJI_START_LED)
 const byte heart10x5[EMOJI_WIDTH][2] = {
-  // { R0-R7 (Inner), R8-R15 (Outer) }
-  // Col 0:
   { 0b00001110, 0b00000001 },
-  // Col 1:
   { 0b00010001, 0b00000010 },
-  // Col 2 (Center):
   { 0b00100000, 0b00000001 },
-  // Col 3:
   { 0b00010001, 0b00000010 },
-  // Col 4:
   { 0b00001110, 0b00000001 }
 };
-// ==============================================
 
-// ======== Basic 5x7 Font (Unchanged) ========
+// ======== Basic 5x7 Font ========
 const byte font5x7[][5] = {
   { 0x00, 0x00, 0x00, 0x00, 0x00 },  // 32  space
   { 0x00, 0x00, 0x5F, 0x00, 0x00 },  // 33  !
@@ -200,7 +187,7 @@ const byte font5x7[][5] = {
   { 0x1C, 0x20, 0x40, 0x20, 0x1C },  // 118 v
   { 0x3C, 0x40, 0x30, 0x40, 0x3C },  // 119 w
   { 0x44, 0x28, 0x10, 0x28, 0x44 },  // 120 x
-  { 0x0C, 0x50, 0x50, 0x50, 0x3C },  // 121 y (fixed lowercase version)
+  { 0x0C, 0x50, 0x50, 0x50, 0x3C },  // 121 y 
   { 0x44, 0x64, 0x54, 0x4C, 0x44 },  // 122 z
   { 0x00, 0x08, 0x36, 0x41, 0x00 },  // 123 {
   { 0x00, 0x00, 0x7F, 0x00, 0x00 },  // 124 |
@@ -208,14 +195,23 @@ const byte font5x7[][5] = {
   { 0x08, 0x04, 0x08, 0x10, 0x08 },  // 126 ~
 };
 
-// ======== Interrupt: Hall Sensor Pulse (Unchanged) ========
+// Helper to scale RgbColor based on global brightness
+RgbColor applyBrightness(RgbColor color) {
+  return RgbColor(
+    (color.R * brightness) / 255,
+    (color.G * brightness) / 255,
+    (color.B * brightness) / 255
+  );
+}
+
+// ======== Interrupt: Hall Sensor Pulse ========
 void IRAM_ATTR hallISR() {
   unsigned long now = micros();
   if (lastPulseTime != 0) {
     rotationTime = now - lastPulseTime;
     currentRPM = 60.0 * 1000000.0 / rotationTime;
 
-    // Exponential Moving Average (EMA) using integer math for ISR safety.
+    // Exponential Moving Average (EMA)
     if (smoothRotationTime == 0) {
       smoothRotationTime = rotationTime;
     } else {
@@ -229,9 +225,12 @@ void IRAM_ATTR hallISR() {
 // ======== Helper: Draw One Column (for 5x7 Text) ========
 void drawColumn(byte columnBits, RgbColor color) {
   strip.ClearTo(RgbColor(0, 0, 0));
+  
+  // Apply brightness here
+  RgbColor brightAdjusted = applyBrightness(color); 
+
   for (int i = 0; i < 7; i++) {
-    // We only use the first 7 LEDs for the 5x7 font height
-    if (columnBits & (1 << i)) strip.SetPixelColor(i, color);
+    if (columnBits & (1 << i)) strip.SetPixelColor(i, brightAdjusted);
   }
   strip.Show();
 }
@@ -240,53 +239,43 @@ void drawColumn(byte columnBits, RgbColor color) {
 void drawEmojiColumn(const byte* columnBytes, RgbColor color) {
   strip.ClearTo(RgbColor(0, 0, 0));
 
+  // Apply brightness here
+  RgbColor brightAdjusted = applyBrightness(color); 
+
   byte lowerByte = columnBytes[0];  // R0-R7
   byte upperByte = columnBytes[1];  // R8-R9
 
   for (int i = 0; i < EMOJI_HEIGHT; i++) {
     bool isLit = false;
     if (i < 8) {
-      // Check bits 0-7 from the lower byte
       if (lowerByte & (1 << i)) isLit = true;
     } else {
-      // Check bits 8-9 (which are bits 0-1 of the upper byte)
       if (upperByte & (1 << (i - 8))) isLit = true;
     }
 
     if (isLit) {
-      // Draw at the centered position
-      strip.SetPixelColor(EMOJI_START_LED + i, color);
+      strip.SetPixelColor(EMOJI_START_LED + i, brightAdjusted);
     }
   }
   strip.Show();
 }
 
 
-// ======== Display Text as POV (Updated to use textStretch) ========
+// ======== Display Text as POV ========
 void displayPOVText(const String& text, RgbColor color) {
   unsigned long stableRotationTime = smoothRotationTime;
 
   if (stableRotationTime == 0) return;
 
-  // 1. Calculate Maximum Drawing Duration (limit the text to 30% of rotation)
   unsigned long maxDrawingDuration = (unsigned long)(stableRotationTime * MAX_DRAWING_SECTOR_PERCENT / 100.0);
-
-  // 2. Calculate Column Count for the given text
   unsigned long totalCols = text.length() * 6;  // 5 columns + 1 blank space per character
-
-  // 3. Calculate the ideal base delay per column, then scale it by the user's stretch factor.
   unsigned long baseColDelay = maxDrawingDuration / totalCols;
-
-  // Apply the user's textStretch (0.5 to 1.0) to control the width.
   unsigned long colDelay = (unsigned long)(baseColDelay * textStretch);
 
-  // Ensure the delay is non-zero
   if (colDelay == 0) colDelay = 1;
 
-  // 4. Calculate total time drawing actually started
   unsigned long startTime = micros();
 
-  // Wait before drawing — applies the angular position offset
   if (angleOffset > 0) delayMicroseconds(angleOffset);
 
   // --- DRAWING LOOP ---
@@ -305,11 +294,10 @@ void displayPOVText(const String& text, RgbColor color) {
     delayMicroseconds(colDelay);
   }
 
-  // --- DARK PERIOD (The essential fix) ---
+  // --- DARK PERIOD ---
   strip.ClearTo(RgbColor(0, 0, 0));
   strip.Show();
 
-  // 6. Wait for the remainder of the rotation time
   unsigned long endTime = micros();
   unsigned long drawingDuration = endTime - startTime;
 
@@ -322,35 +310,24 @@ void displayPOVText(const String& text, RgbColor color) {
   }
 }
 
-// ======== Display Emoji POV Logic (Updated to use textStretch) ========
+// ======== Display Emoji POV Logic ========
 void displayEmojiHeart(RgbColor color) {
   unsigned long stableRotationTime = smoothRotationTime;
 
   if (stableRotationTime == 0) return;
 
-  // 1. Calculate Maximum Drawing Duration (Use the same sector limit)
   unsigned long maxDrawingDuration = (unsigned long)(stableRotationTime * MAX_DRAWING_SECTOR_PERCENT / 100.0);
-
-  // 2. Calculate Column Count for the heart (5 columns + 2 blanks for centering)
   unsigned long totalCols = EMOJI_WIDTH + 2;
-
-  // 3. Calculate the ideal base delay per column, then scale it by the user's stretch factor.
   unsigned long baseColDelay = maxDrawingDuration / totalCols;
-
-  // Apply the user's textStretch (0.5 to 1.0) to control the width.
   unsigned long colDelay = (unsigned long)(baseColDelay * textStretch);
 
-  // Ensure the delay is non-zero
   if (colDelay == 0) colDelay = 1;
 
-  // 4. Calculate total time drawing actually started
   unsigned long startTime = micros();
 
-  // Wait before drawing — applies the angular position offset
   if (angleOffset > 0) delayMicroseconds(angleOffset);
 
-  // --- DRAWING LOOP ---
-  // Optional: Draw a blank column for visual separation
+  // Draw blanks for spacing
   drawEmojiColumn(heart10x5[0], RgbColor(0, 0, 0));
   delayMicroseconds(colDelay);
 
@@ -359,7 +336,6 @@ void displayEmojiHeart(RgbColor color) {
     delayMicroseconds(colDelay);
   }
 
-  // Optional: Draw a blank column for visual separation
   drawEmojiColumn(heart10x5[0], RgbColor(0, 0, 0));
   delayMicroseconds(colDelay);
 
@@ -367,7 +343,6 @@ void displayEmojiHeart(RgbColor color) {
   strip.ClearTo(RgbColor(0, 0, 0));
   strip.Show();
 
-  // 6. Wait for the remainder of the rotation time
   unsigned long endTime = micros();
   unsigned long drawingDuration = endTime - startTime;
 
@@ -380,25 +355,23 @@ void displayEmojiHeart(RgbColor color) {
   }
 }
 
-// ======== Display Color Wave POV Logic (Ideal for <1000 RPM) ========
+// ======== Display Color Wave POV Logic ========
 void displayPOVWaves(RgbColor baseColor) {
   unsigned long stableRotationTime = smoothRotationTime;
 
   if (stableRotationTime == 0) return;
 
-  // Use a larger sector for the wave to make it look smooth and continuous
   const float WAVE_DRAWING_SECTOR_PERCENT = 60.0;
   unsigned long maxDrawingDuration = (unsigned long)(stableRotationTime * WAVE_DRAWING_SECTOR_PERCENT / 100.0);
-
-  // Use a high number of columns to ensure a dense, smooth image.
   const int NUM_WAVE_COLUMNS = 100;
   unsigned long colDelay = maxDrawingDuration / NUM_WAVE_COLUMNS;
 
-  // Ensure delay is non-zero
   if (colDelay == 0) colDelay = 1;
 
-  // Wait before drawing — applies the angular position offset
   if (angleOffset > 0) delayMicroseconds(angleOffset);
+
+  // 🌟 SCALE BASE COLOR BY BRIGHTNESS FIRST
+  RgbColor masterBase = applyBrightness(baseColor);
 
   // --- DRAWING LOOP ---
   for (int col = 0; col < NUM_WAVE_COLUMNS; col++) {
@@ -406,21 +379,15 @@ void displayPOVWaves(RgbColor baseColor) {
     strip.ClearTo(RgbColor(0, 0, 0));
 
     for (int i = 0; i < NUM_LEDS; i++) {
-      // Calculate the position in the 0-255 range for a sine wave effect
-      // i * 15: Controls the vertical (radial) frequency
-      // col * 5: Controls the angular frequency
-      // waveOffset * 5: Global movement over rotations (makes it look like it's moving)
       int position = (i * 15 + col * 5 + waveOffset * 5);
 
-      // Use a sine wave to create a smooth brightness gradient.
-      // We use position % 256 for the phase, then map sin() output (-1 to 1) to (0 to WAVE_BRIGHTNESS)
-      byte brightness = (byte)(sin(position * PI / 128.0) * WAVE_BRIGHTNESS / 2 + WAVE_BRIGHTNESS / 2);
+      byte localBright = (byte)(sin(position * PI / 128.0) * WAVE_BRIGHTNESS / 2 + WAVE_BRIGHTNESS / 2);
 
-      // Mix the base color with the calculated brightness
+      // Mix using the already dimmed masterBase
       RgbColor waveColor(
-        (baseColor.R * brightness) / 255,
-        (baseColor.G * brightness) / 255,
-        (baseColor.B * brightness) / 255);
+        (masterBase.R * localBright) / 255,
+        (masterBase.G * localBright) / 255,
+        (masterBase.B * localBright) / 255);
 
       strip.SetPixelColor(i, waveColor);
     }
@@ -433,60 +400,44 @@ void displayPOVWaves(RgbColor baseColor) {
   strip.ClearTo(RgbColor(0, 0, 0));
   strip.Show();
 
-  // Update the wave offset for continuous motion
   waveOffset = (waveOffset + WAVE_SPEED) % 256;
-
-  // Wait for the remainder of the rotation time
-  // Note: We don't track the duration here, but rely on the main loop's logic
-  // to ensure the next drawing starts only after the next Hall pulse.
 }
 
 // ======== Display Clock as POV ========
 void displayPOVClock(RgbColor color) {
   struct tm timeinfo;
 
-  // Check if time is successfully synchronized
   if (!getLocalTime(&timeinfo)) {
-    // Fallback if time synchronization fails
     displayPOVText("NO TIME", RgbColor(255, 0, 0));
     return;
   }
 
-  // Format the time as HH:MM (24-hour format)
   char timeBuffer[6];  // HH:MM\0
   strftime(timeBuffer, sizeof(timeBuffer), "%H:%M", &timeinfo);
-
-  // Call the generic text display function
   displayPOVText(String(timeBuffer), color);
 }
 
 
-// ======== Helper: Get Distance (Unchanged) ========
+// ======== Helper: Get Distance ========
 long getDistanceCm() {
-  // Send 10us trigger pulse
   digitalWrite(TRIG_PIN, LOW);
   delayMicroseconds(2);
   digitalWrite(TRIG_PIN, HIGH);
   delayMicroseconds(10);
   digitalWrite(TRIG_PIN, LOW);
 
-  // Read the echo pulse with a 30ms timeout (safe range)
   long duration = pulseIn(ECHO_PIN, HIGH, 30000);
 
   if (duration == 0) {
-    return 999;  // Return a large number to indicate "out of range" or timeout
+    return 999; 
   }
 
-  // Calculate distance in cm
-  // (duration in µs) / 58 = distance in cm
-  long distance = duration / 58;
-  return distance;
+  return duration / 58;
 }
 
 
-// ======== Web Interface (Updated to include mode switch and time display) ========
+// ======== Web Interface ========
 String htmlPage() {
-  // Get current time string for display in UI
   struct tm timeinfo;
   String currentTimeStr = "Syncing...";
   if (getLocalTime(&timeinfo)) {
@@ -549,7 +500,8 @@ String htmlPage() {
 
   input[type='number'],
   input[type='text'],
-  input[type='color'] {
+  input[type='color'],
+  input[type='range'] {
     padding: 10px;
     width: 95%;
     margin-top: 10px;
@@ -576,11 +528,15 @@ String htmlPage() {
 <p>
   Mode: <b>%MODE_TEXT%</b> |
   Time: <b>%CURRENT_TIME%</b> |
-  Throttle: %THROTTLE% |
   RPM: %RPM%
 </p>
 
 <div class="card">
+  <form action='/bright' method='get'>
+    <p>Brightness (0-255)</p>
+    <input name='b' type='range' min='5' max='255' value='%BRIGHT%' onchange="this.form.submit()">
+  </form>
+
   <form action='/mode' method='get'>
     <input type='hidden' name='m' value='%NEXT_MODE%'>
     <input type='submit' value='Switch to %NEXT_MODE_TEXT% Mode'>
@@ -634,8 +590,11 @@ String htmlPage() {
   page.replace("%STRETCH%", String(textStretch, 2));
   page.replace("%RPM%", String(currentRPM, 1));
   page.replace("%CURRENT_TIME%", currentTimeStr);
+  
+  // 🌟 NEW: Update UI with current brightness
+  page.replace("%BRIGHT%", String(brightness));
 
-  // Mode replacements - Now handles 4 modes: TEXT, EMOJI, WAVE, CLOCK
+  // Mode replacements
   String modeText, nextModeText;
   int nextMode;
 
@@ -707,12 +666,10 @@ void handleStretch() {
   server.send(200, "text/html", htmlPage());
 }
 void handleOffset() {
-  // Use smoothRotationTime for stable offset setting
   if (server.hasArg("o") && smoothRotationTime > 0) {
     float percent = server.arg("o").toFloat();
     if (percent >= 0 && percent <= 100) {
       angleOffset = (smoothRotationTime * percent) / 100.0;
-      Serial.printf("Offset set to %.1f%% (%d µs)\n", percent, angleOffset);
     }
   }
   server.send(200, "text/html", htmlPage());
@@ -720,12 +677,22 @@ void handleOffset() {
 void handleMode() {
   if (server.hasArg("m")) {
     currentMode = (PovMode)server.arg("m").toInt();
-    Serial.printf("Switched mode to %d\n", currentMode);
   }
   server.send(200, "text/html", htmlPage());
 }
 
-// ======== Setup (The entry function referenced by _Z5setupv) ========
+// 🌟 NEW: Handle Brightness Change
+void handleBright() {
+  if (server.hasArg("b")) {
+    int b = server.arg("b").toInt();
+    if (b < 5) b = 5;       // Minimum limit
+    if (b > 255) b = 255;   // Maximum limit
+    brightness = b;
+  }
+  server.send(200, "text/html", htmlPage());
+}
+
+// ======== Setup ========
 void setup() {
   Serial.begin(115200);
   strip.Begin();
@@ -766,11 +733,12 @@ void setup() {
   server.on("/stretch", handleStretch);
   server.on("/offset", handleOffset);
   server.on("/mode", handleMode);
+  server.on("/bright", handleBright); // Register new handler
   server.begin();
   Serial.println("Web server started");
 }
 
-// ======== Loop (The entry function referenced by _Z4loopv) ========
+// ======== Loop ========
 void loop() {
   server.handleClient();
 
@@ -780,30 +748,20 @@ void loop() {
   if (distance < 15) {
     // --- OBSTACLE DETECTED ---
     if (!obstacleWasPresent) {
-      Serial.print("!!! OBSTACLE < 15cm. Distance: ");
-      Serial.print(distance);
-      Serial.println(" cm. STOPPING MOTOR.");
+      Serial.println("STOPPING MOTOR.");
       obstacleWasPresent = true;
     }
-
-    // Stop the motor by sending minimum throttle
     esc.writeMicroseconds(minThrottle);
-
-    // Turn off the LEDs
     strip.ClearTo(RgbColor(0, 0, 0));
     strip.Show();
-
-    // Prevent POV display from running
     newPulse = false;
 
   } else {
     // --- PATH CLEAR ---
     if (obstacleWasPresent) {
-      Serial.println("Path clear. Resuming normal operation.");
       obstacleWasPresent = false;
     }
 
-    // Run motor at the user-defined speed
     esc.writeMicroseconds(throttle);
 
     // Run POV display logic as normal
@@ -811,13 +769,11 @@ void loop() {
 
       newPulse = false;
 
-      // Select display function based on mode
       if (currentMode == MODE_TEXT) {
         displayPOVText(displayText, currentColor);
       } else if (currentMode == MODE_EMOJI) {
         displayEmojiHeart(currentColor);
       } else if (currentMode == MODE_WAVE) {
-        // displayPOVWaves now includes the waveOffset update
         displayPOVWaves(currentColor);
       } else {  // MODE_CLOCK
         displayPOVClock(currentColor);
